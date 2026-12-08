@@ -88,6 +88,34 @@ wheels = [
 ]
 
 [[package]]
+name = "better-actuator-models"
+version = "1.0.3"
+source = { editable = "../bam" }
+dependencies = [
+    { name = "colorama" },
+    { name = "numpy" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "better-actuator-models", extras = ["mujoco", "mjlab", "identification"], marker = "extra == 'all'" },
+    { name = "cmaes", marker = "extra == 'identification'" },
+    { name = "colorama" },
+    { name = "dynamixel-sdk", marker = "extra == 'identification'" },
+    { name = "matplotlib", marker = "extra == 'identification'" },
+    { name = "mjlab", marker = "extra == 'mjlab'", specifier = ">=1.6,<1.7" },
+    { name = "mujoco", marker = "extra == 'mujoco'" },
+    { name = "numpy" },
+    { name = "optuna", marker = "extra == 'identification'" },
+    { name = "protobuf", marker = "extra == 'identification'", specifier = ">=3.20,<4.0" },
+    { name = "pyqt5", marker = "extra == 'identification'" },
+    { name = "rustypot", marker = "extra == 'identification'", specifier = ">=1.5.0" },
+    { name = "wandb", marker = "extra == 'identification'" },
+    { name = "zmq", marker = "extra == 'identification'" },
+]
+provides-extras = ["mujoco", "mjlab", "identification", "all"]
+
+[[package]]
 name = "certifi"
 version = "2026.1.4"
 source = { registry = "https://pypi.org/simple" }
@@ -1770,6 +1798,7 @@ name = "supermimic"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "better-actuator-models" },
     { name = "mjlab" },
     { name = "ruff" },
     { name = "viser" },
@@ -1785,6 +1814,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "better-actuator-models", editable = "../bam" },
     { name = "mjlab", editable = "../mjlab_research" },
     { name = "ruff", specifier = ">=0.14.10" },
     { name = "viser", specifier = ">=1.0.24" },

@@ -14,10 +14,12 @@ dependencies = [
     "mjlab",
     "ruff>=0.14.10",
     "viser>=1.0.24",
+    "better-actuator-models",
 ]
 
 [tool.uv.sources]
 mjlab = { path = "../mjlab_research", editable = true }
+better-actuator-models = { path = "../bam", editable = true }
 
 [tool.ruff]
 src = ["src"]
