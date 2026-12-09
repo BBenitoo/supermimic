@@ -33,8 +33,6 @@ import torch
 from bam.mjlab import BamActuator, BamActuatorCfg
 from mjlab.actuator.actuator import ActuatorCmd
 
-from mjlab_microduck import bam_servos
-
 
 class FrictionDRBamActuator(BamActuator):
     """BamActuator + per-env friction_scale on the BAM friction budget,
@@ -45,6 +43,8 @@ class FrictionDRBamActuator(BamActuator):
         self._joint_models = None
         if not cfg.per_joint_motors:
             return
+        from mjlab_microduck import bam_servos
+
         carrier, joint_models, motor_names = bam_servos.resolve_joint_models(
             target_names, cfg.motor_name, cfg.model, cfg.per_joint_motors,
             default_model=self._bam_model,
@@ -70,10 +70,12 @@ class FrictionDRBamActuator(BamActuator):
         force_limit = max(vin * m.kt.value / m.R.value for m in self._joint_models)
         for mjact in self._mjs_actuators:
             mjact.forcerange = (-force_limit, force_limit)
-        by_name = dict(zip(target_names, self._joint_models))
-        for joint in spec.joints:
-            if joint.name in by_name:
-                joint.armature = float(by_name[joint.name].actuator.get_extra_inertia())
+        # mjlab may edit the spec one joint at a time. The models follow the
+        # full BAM target order even when target_names contains a single joint.
+        by_name = dict(zip(self.target_names, self._joint_models, strict=True))
+        for target_name in target_names:
+            joint_model = by_name[target_name.rsplit("/", 1)[-1]]
+            spec.joint(target_name).armature = float(joint_model.actuator.get_extra_inertia())
 
     def initialize(self, mj_model, model, data, device) -> None:
         super().initialize(mj_model, model, data, device)
@@ -85,6 +87,8 @@ class FrictionDRBamActuator(BamActuator):
             return
         # After super().initialize (which still reads scalars): every BAM
         # parameter becomes a (J,) tensor, in target-joint order.
+        from mjlab_microduck import bam_servos
+
         bam_servos.vectorize_parameters(
             self._bam_model,
             self._joint_models,

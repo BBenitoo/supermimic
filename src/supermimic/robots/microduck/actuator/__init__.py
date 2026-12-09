@@ -1,4 +1,4 @@
-from mjlab_microduck.actuator.friction_dr_bam import (
+from .friction_dr_bam import (
     BacklashEncoderBamActuator,
     BacklashEncoderBamActuatorCfg,
     FrictionDRBamActuator,

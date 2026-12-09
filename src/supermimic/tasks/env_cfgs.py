@@ -20,6 +20,8 @@ from supermimic.representations import (
   motion_goal_window,
 )
 
+from microduck_env_cfg import microduck_flat_tracking_env_cfg
+
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
 
 
@@ -159,11 +161,27 @@ def _goal_obs_group() -> ObservationGroupCfg:
   )
 
 
-def gencoord_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+def gencoord_env_cfg(play: bool = False, robot_type: str = "g1") -> ManagerBasedRlEnvCfg:
   """Create generalized-coordinate world model environment configuration based on G1 tracking."""
-  cfg = unitree_g1_flat_tracking_env_cfg(play=play)
+  #cfg = unitree_g1_flat_tracking_env_cfg(play=play)
 
-  cfg.commands["motion"].anchor_body_name = "pelvis"
+  #cfg.commands["motion"].anchor_body_name = "pelvis"
+
+  if robot_type == "g1":
+    cfg = unitree_g1_flat_tracking_env_cfg(play=play)
+    root_name = "pelvis"
+  elif robot_type == "microduck":
+    cfg = microduck_flat_tracking_env_cfg(play=play)
+    root_name = "trunk_base"
+  else:
+    raise ValueError(f"Unknown robot type: {robot_type}")
+  cfg.commands["motion"].anchor_body_name = (root_name)
+
+    # 保留原 SuperMimic 通用的：
+    # actor observation
+    # full_state observation
+    # goal observation
+    # 以及经过适配的其他配置
 
   cfg.observations["actor"] = _sensor_actor_group()
 
