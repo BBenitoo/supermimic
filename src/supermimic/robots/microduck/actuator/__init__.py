@@ -1,13 +1,13 @@
 from .friction_dr_bam import (
-    BacklashEncoderBamActuator,
-    BacklashEncoderBamActuatorCfg,
+    #BacklashEncoderBamActuator,
+    #BacklashEncoderBamActuatorCfg,
     FrictionDRBamActuator,
     FrictionDRBamActuatorCfg,
 )
 
 __all__ = [
-    "BacklashEncoderBamActuator",
-    "BacklashEncoderBamActuatorCfg",
+    #"BacklashEncoderBamActuator",
+    #"BacklashEncoderBamActuatorCfg",
     "FrictionDRBamActuator",
     "FrictionDRBamActuatorCfg",
 ]

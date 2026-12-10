@@ -32,7 +32,7 @@ from dataclasses import dataclass
 import torch
 from bam.mjlab import BamActuator, BamActuatorCfg
 from mjlab.actuator.actuator import ActuatorCmd
-
+from . import bam_servos
 
 class FrictionDRBamActuator(BamActuator):
     """BamActuator + per-env friction_scale on the BAM friction budget,
@@ -43,7 +43,6 @@ class FrictionDRBamActuator(BamActuator):
         self._joint_models = None
         if not cfg.per_joint_motors:
             return
-        from mjlab_microduck import bam_servos
 
         carrier, joint_models, motor_names = bam_servos.resolve_joint_models(
             target_names, cfg.motor_name, cfg.model, cfg.per_joint_motors,
@@ -87,7 +86,6 @@ class FrictionDRBamActuator(BamActuator):
             return
         # After super().initialize (which still reads scalars): every BAM
         # parameter becomes a (J,) tensor, in target-joint order.
-        from mjlab_microduck import bam_servos
 
         bam_servos.vectorize_parameters(
             self._bam_model,
@@ -147,7 +145,7 @@ class FrictionDRBamActuatorCfg(BamActuatorCfg):
     def build(self, entity, target_ids, target_names) -> FrictionDRBamActuator:
         return FrictionDRBamActuator(self, entity, target_ids, target_names)
 
-
+'''
 class BacklashEncoderBamActuator(FrictionDRBamActuator):
     """FrictionDRBamActuator whose firmware PD reads the encoder THROUGH backlash.
 
@@ -197,3 +195,4 @@ class BacklashEncoderBamActuatorCfg(FrictionDRBamActuatorCfg):
 
     def build(self, entity, target_ids, target_names) -> BacklashEncoderBamActuator:
         return BacklashEncoderBamActuator(self, entity, target_ids, target_names)
+'''

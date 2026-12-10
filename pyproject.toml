@@ -14,7 +14,7 @@ dependencies = [
     "mjlab",
     "ruff>=0.14.10",
     "viser>=1.0.24",
-    "better-actuator-models",
+    "better-actuator-models[mjlab]",
 ]
 
 [tool.uv.sources]

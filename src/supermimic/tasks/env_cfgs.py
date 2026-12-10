@@ -20,7 +20,7 @@ from supermimic.representations import (
   motion_goal_window,
 )
 
-from microduck_env_cfg import microduck_flat_tracking_env_cfg
+from .microduck_env_cfg import microduck_flat_tracking_env_cfg
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
 
@@ -202,10 +202,13 @@ def gencoord_env_cfg(play: bool = False, robot_type: str = "g1") -> ManagerBased
   # Add goal observation group
   cfg.observations["goal"] = _goal_obs_group()
 
+  keep_events = {"foot_friction", "base_com", "encoder_bias"}
+  if robot_type == "microduck":
+    keep_events.add("expand_bam_friction_fields")
   cfg.events = {
     name: term
     for name, term in cfg.events.items()
-    if name in {"foot_friction", "base_com", "encoder_bias"}
+    if name in keep_events
   }
 
   cfg.rewards.pop("self_collisions", None)

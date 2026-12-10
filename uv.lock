@@ -89,11 +89,16 @@ wheels = [
 
 [[package]]
 name = "better-actuator-models"
-version = "1.0.3"
+version = "1.0.1"
 source = { editable = "../bam" }
 dependencies = [
     { name = "colorama" },
     { name = "numpy" },
+]
+
+[package.optional-dependencies]
+mjlab = [
+    { name = "mjlab" },
 ]
 
 [package.metadata]
@@ -1798,7 +1803,7 @@ name = "supermimic"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "better-actuator-models" },
+    { name = "better-actuator-models", extra = ["mjlab"] },
     { name = "mjlab" },
     { name = "ruff" },
     { name = "viser" },
@@ -1814,7 +1819,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "better-actuator-models", editable = "../bam" },
+    { name = "better-actuator-models", extras = ["mjlab"], editable = "../bam" },
     { name = "mjlab", editable = "../mjlab_research" },
     { name = "ruff", specifier = ">=0.14.10" },
     { name = "viser", specifier = ">=1.0.24" },
