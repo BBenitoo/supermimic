@@ -455,7 +455,7 @@ class SuperMimicRunner:
       history_length=self.cfg.history_length,
       termination_softness=self.cfg.termination_softness,
     )
-    if torch.cuda.is_available():
+    if torch.device(self.device).type == "cuda":
       self.wm_env.step = torch.compile(self.wm_env.step)
       self.wm_env.reset = torch.compile(self.wm_env.reset)
 

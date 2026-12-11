@@ -63,6 +63,7 @@ class WorldModelEnv:
     self._termination_softness = termination_softness
     self._anchor_pos_threshold = terms["anchor_pos"].params["threshold"]
     self._anchor_ori_threshold = terms["anchor_ori"].params["threshold"]
+    self._terminate_at_clip_end = terms.get("motion_end") is not None
 
   def reset(self, batch: TensorDict) -> TensorDict:
     """Reset state, goals and sensor history to ``batch``."""
@@ -85,7 +86,9 @@ class WorldModelEnv:
     self, actions: torch.Tensor
   ) -> tuple[TensorDict, torch.Tensor, torch.Tensor]:
     """Advance one step. Termination and reward score the post-step state against
-    the pre-step reference frame, as the simulator does before advancing the clip."""
+    the pre-step reference frame, as the simulator does before advancing the clip.
+    With motion_end enabled, the last frame still earns its reward before ending
+    the imagined episode."""
     self.aux_state, self.rep_state = self.dynamics(
       self.rep_state, actions, self.aux_state, self.sim_ctx
     )
@@ -101,7 +104,9 @@ class WorldModelEnv:
     )
     self.last_actions = actions
 
-    self._compute_commands()
+    clip_ended = self._compute_commands()
+    if self._terminate_at_clip_end:
+      term_prob = term_prob.masked_fill(clip_ended, 1.0)
 
     if self.history_length > 1:
       self._past_sensors = torch.cat(
@@ -150,8 +155,8 @@ class WorldModelEnv:
     )
     return torch.sigmoid((normalized_error - 1.0) / self._termination_softness)
 
-  def _compute_commands(self) -> None:
-    """Advance the reference clip one frame (clamped at clip ends) and refresh."""
+  def _compute_commands(self) -> torch.Tensor:
+    """Advance the reference by one frame and flag rows at the clip boundary."""
     next_motion_times = self.motion_times + 1
     # Membership in the sorted clip ends; torch.isin syncs the host on long lists.
     ends = self.motion.motion_ends
@@ -159,6 +164,7 @@ class WorldModelEnv:
     at_end = ends[pos] == next_motion_times
     self.motion_times = torch.where(at_end, self.motion_times, next_motion_times)
     self._update_goal()
+    return at_end
 
   def _update_goal(self) -> None:
     """Compute the reference body state at ``motion_times`` and rebuild goals."""

@@ -157,6 +157,7 @@ def make_mock_command_env() -> MagicMock:
   env.cfg.terminations = {
     "anchor_pos": MagicMock(params={"threshold": ANCHOR_POS_THRESHOLD}),
     "anchor_ori": MagicMock(params={"threshold": ANCHOR_ORI_THRESHOLD}),
+    "motion_end": MagicMock(),
   }
   return env
 

@@ -38,7 +38,7 @@ class _TwoStepEnv:
     self.step_idx = 0
 
   def reset(self, batch: TensorDict) -> TensorDict:
-    del batch
+    self.batch_size = batch.shape[0]
     self.step_idx = 0
     return self._obs()
 
@@ -46,13 +46,16 @@ class _TwoStepEnv:
     self, actions: torch.Tensor
   ) -> tuple[TensorDict, torch.Tensor, torch.Tensor]:
     rewards = 1.0 + actions.squeeze(-1)
-    term_prob = torch.full((NUM_ENVS,), 0.5 if self.step_idx == 0 else 0.0)
+    term_prob = torch.full((self.batch_size,), 0.5 if self.step_idx == 0 else 0.0)
     self.step_idx += 1
     return self._obs(), rewards, term_prob
 
   def _obs(self) -> TensorDict:
-    obs = {"actor": torch.zeros(NUM_ENVS, 1), "critic": torch.zeros(NUM_ENVS, 1)}
-    return TensorDict(obs, batch_size=[NUM_ENVS])
+    obs = {
+      "actor": torch.zeros(self.batch_size, 1),
+      "critic": torch.arange(self.batch_size, dtype=torch.float32).unsqueeze(-1),
+    }
+    return TensorDict(obs, batch_size=[self.batch_size])
 
 
 class _ConstantCritic(nn.Module):
@@ -104,3 +107,23 @@ def test_gae_returns_discount_by_soft_done():
   )
 
   assert torch.allclose(returns, torch.tensor([[1.495], [1.0]]))
+
+
+@pytest.mark.parametrize("batch_size", [2, 5])
+def test_critic_uses_every_transition_in_small_and_uneven_batches(batch_size):
+  critic = _ConstantCritic(0.0)
+  learner = ActorCriticPolicyLearner(
+    _DummyActor(), critic, _TwoStepEnv(), ActorCriticPolicyLearnerCfg(horizon=1)
+  )
+  trained_rows = []
+
+  def record_rows(module, args):
+    if torch.is_grad_enabled() and module.value.requires_grad:
+      trained_rows.append(args[0].flatten().long())
+
+  with critic.register_forward_pre_hook(record_rows):
+    stats = learner.update([TensorDict({}, batch_size=[batch_size])])
+
+  assert torch.isfinite(stats["Policy/value_function"])
+  counts = torch.cat(trained_rows).bincount(minlength=batch_size)
+  assert (counts == 5).all()

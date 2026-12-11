@@ -8,6 +8,8 @@ import pytest
 import torch
 
 from supermimic.envs.world_model_env import sample_start
+from supermimic.learners.policy_learner import BpttPolicyLearner, BpttPolicyLearnerCfg
+from supermimic.representations import extract_actor_goal
 from supermimic.runners.supermimic_runner import SuperMimicRunner
 from supermimic.scripts.train import TrainConfig
 from supermimic.scripts.train_utils import create_env
@@ -18,6 +20,7 @@ from supermimic.tasks import TASK_ID
   ("device", "actor_obs", "history_length"),
   [
     pytest.param("cpu", "rep_state", 1, id="cpu-rep-state"),
+    pytest.param("cpu", "proprio", 3, id="cpu-proprio-history"),
     pytest.param(
       "cuda:0",
       "proprio",
@@ -47,8 +50,10 @@ def test_microduck_world_model_training_step(device, actor_obs, history_length):
   cfg.actor_obs = actor_obs
   cfg.history_length = history_length
   cfg.buffer_size = 13
-  cfg.dynamics_hidden_dims = (32, 32)
-  cfg.actor_hidden_dims = (32, 32)
+  # The CUDA case exercises the Muon path used by the full training networks.
+  hidden_dims = (32, 32, 32) if device.startswith("cuda") else (32, 32)
+  cfg.dynamics_hidden_dims = hidden_dims
+  cfg.actor_hidden_dims = hidden_dims
   cfg.critic_hidden_dims = (32,)
   cfg.latent_dim = 8
   cfg.wm.horizon = 4
@@ -81,8 +86,26 @@ def _exercise_pipeline(runner: SuperMimicRunner) -> None:
   assert actor.obs_dim == (51 if cfg.actor_obs == "proprio" else 40)
   assert actor.task_specs[0].goal_dim == 360
 
-  env.reset()
+  sim_obs, _ = env.reset()
   runner._seed_sim_history()
+  with torch.no_grad():
+    full_state = sim_obs["full_state"]
+    rep_state = rep.represent(full_state)
+    aux_state = rep.extract_aux_state(full_state)
+    times = runner.motion_cmd.time_steps
+    sim_ctx = runner._sim_context.read(env.unwrapped)
+    wm_goal, actor_goal = rep.compute_wm_goal(runner.motion, times, aux_state)
+    torch.testing.assert_close(wm_goal, sim_obs["goal"], atol=1e-6, rtol=1e-5)
+    torch.testing.assert_close(actor_goal, extract_actor_goal(sim_obs["goal"]))
+    if cfg.actor_obs == "proprio":
+      sensor = rep.compute_actor_sensor(
+        rep_state,
+        sim_ctx,
+        aux_state=aux_state,
+        joint_state=rep.joint_state(rep_state),
+        last_action=runner.action_manager.action,
+      )
+      torch.testing.assert_close(sensor, sim_obs["actor"], atol=1e-6, rtol=1e-5)
   collected = 0
   saw_boundary = torch.zeros((), dtype=torch.bool, device=env.device)
   for _ in range(24):
@@ -124,6 +147,10 @@ def _exercise_pipeline(runner: SuperMimicRunner) -> None:
     assert obs["history"].shape == (8, cfg.history_length, actor.obs_dim)
     assert obs["goal_motion"].shape == (8, 360)
     assert obs["critic"].shape == (8, 451)
+    goal_start = rep.rep_state_dim
+    critic_goal = obs["critic"][:, goal_start : goal_start + wm_goal.shape[-1]]
+    torch.testing.assert_close(obs["goal_motion"], extract_actor_goal(critic_goal))
+    assert critic(obs["critic"]).shape == (8, 1)
     for _ in range(cfg.policy.horizon):
       actions = actor(obs)
       assert actions.shape == (8, 15) and torch.isfinite(actions).all()
@@ -131,6 +158,13 @@ def _exercise_pipeline(runner: SuperMimicRunner) -> None:
       assert rewards.shape == done_prob.shape == (8,)
       assert torch.isfinite(rewards).all()
       assert ((done_prob >= 0) & (done_prob <= 1)).all()
+      target_joints = torch.cat(
+        [wm.motion.joint_pos[wm.motion_times], wm.motion.joint_vel[wm.motion_times]],
+        dim=-1,
+      )
+      torch.testing.assert_close(
+        obs["goal_motion"][:, : target_joints.shape[-1]], target_joints
+      )
       assert torch.isfinite(wm.rep_state).all() and torch.isfinite(wm.aux_state).all()
       quat = wm.aux_state[:, 3:7]
       torch.testing.assert_close(quat.norm(dim=-1), torch.ones_like(quat[:, 0]))
@@ -149,19 +183,53 @@ def _exercise_pipeline(runner: SuperMimicRunner) -> None:
       param.detach().clone() for param in (dynamics_weight, actor_weight, critic_weight)
     )
     wm_stats = runner.world_model_learner.update([batch])
+    assert all(param.requires_grad for param in dynamics.parameters())
     assert torch.isfinite(dynamics_weight).all()
     assert not torch.equal(dynamics_weight, old_dynamics)
+    torch.testing.assert_close(actor_weight, old_actor, atol=0, rtol=0)
+    torch.testing.assert_close(critic_weight, old_critic, atol=0, rtol=0)
     updated_dynamics = dynamics_weight.detach().clone()
     policy_stats = policy.update([starts])
     torch.testing.assert_close(dynamics_weight, updated_dynamics, atol=0, rtol=0)
+    assert all(not param.requires_grad for param in dynamics.parameters())
     assert not torch.equal(actor_weight, old_actor)
     assert not torch.equal(critic_weight, old_critic)
     assert torch.isfinite(actor_weight).all() and torch.isfinite(critic_weight).all()
     assert torch.isfinite(torch.stack(list((wm_stats | policy_stats).values()))).all()
     assert policy_stats["Policy/grad_norm"] > 0
+  if starts["state"].is_cuda:
+    assert runner.world_model_learner._captured_update._graph is not None
+    assert policy._captured_update._graph is not None
+
+  # Only the first action depends on the actor. On the third step the
+  # action-rate penalty is zero, so the reward reaches it via the learned state.
+  obs = wm.reset(starts)
+  goal = obs["goal_motion"].requires_grad_()
+  first_action = actor(obs)
+  wm.step(first_action)
+  wm.step(first_action.detach())
+  _, late_reward, _ = wm.step(first_action.detach())
+  encoder_weight = next(actor.encoders["motion"].parameters())
+  action_grad, goal_grad, encoder_grad = torch.autograd.grad(
+    late_reward.mean(), (first_action, goal, encoder_weight)
+  )
+  for grad in (action_grad, goal_grad, encoder_grad):
+    assert torch.isfinite(grad).all() and grad.norm() > 0
+
+  if runner.device == "cpu" and cfg.actor_obs == "rep_state":
+    # Hold the replay starts and dynamics fixed and optimize the return with BPTT.
+    bptt = BpttPolicyLearner(
+      actor, wm, BpttPolicyLearnerCfg(lr=1e-3, horizon=cfg.policy.horizon)
+    )
+    returns = [bptt.update([starts])["Policy/reward"] for _ in range(6)]
+    assert returns[-1] > returns[0]
+    torch.testing.assert_close(dynamics_weight, updated_dynamics, atol=0, rtol=0)
+    print(f"CPU fixed-start return/dt/step: {returns[0]:.4f} -> {returns[-1]:.4f}")
+
   print(
     f"{runner.device} smoke: collected={collected}, updates={updates}, "
     f"state loss={wm_stats['Loss/state'].item():.4g}, "
     f"actor grad norm={policy_stats['Policy/grad_norm'].item():.4g}, "
-    f"critic loss={policy_stats['Policy/value_function'].item():.4g}"
+    f"critic loss={policy_stats['Policy/value_function'].item():.4g}, "
+    f"late reward -> first action grad={action_grad.norm():.4g}"
   )

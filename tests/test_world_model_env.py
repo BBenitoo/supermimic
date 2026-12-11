@@ -61,6 +61,22 @@ class TestWorldModelEnv:
     env.step(torch.zeros(BATCH, ACTION_DIM))
     assert (env.motion_times == times_before + 1).all()
 
+  def test_clip_end_is_terminal_without_advancing_into_the_next_clip(self):
+    env = _make_env()
+    env.motion.motion_ends = torch.tensor([3, 10])
+    start = sample_start(make_mock_buffer(), 1, BATCH)
+    start["motion_time"] = torch.tensor([2, 1, 3, 9] * 2)
+    env.dynamics.side_effect = lambda rs, a, aux, ctx: (identity_aux(BATCH), rs)
+    env.reset(start)
+
+    _, _, done = env.step(torch.zeros(BATCH, ACTION_DIM))
+    torch.testing.assert_close(env.motion_times, torch.tensor([2, 2, 4, 9] * 2))
+    assert torch.equal(done == 1.0, torch.tensor([True, False, False, True] * 2))
+
+    _, _, done = env.step(torch.zeros(BATCH, ACTION_DIM))
+    torch.testing.assert_close(env.motion_times, torch.tensor([2, 2, 5, 9] * 2))
+    assert torch.equal(done == 1.0, torch.tensor([True, True, False, True] * 2))
+
 
 class TestHistoryRing:
   H = 4
