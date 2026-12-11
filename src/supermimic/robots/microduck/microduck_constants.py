@@ -117,8 +117,7 @@ METAL_GEAR_PER_JOINT_MOTORS = (
         "xl330m288t-MG",
     ),
 )
-
-
+'''
 def make_bam_actuator_cfg() -> FrictionDRBamActuatorCfg:
     return FrictionDRBamActuatorCfg(
         motor_name="xl330",
@@ -131,6 +130,29 @@ def make_bam_actuator_cfg() -> FrictionDRBamActuatorCfg:
         vin_min=6.0,
         delay_min_lag=3,
         delay_max_lag=6,
+    )
+'''
+def make_bam_actuator_cfg(enable_bam_dr: bool = False) -> FrictionDRBamActuatorCfg:
+    return FrictionDRBamActuatorCfg(
+        motor_name="xl330",
+        model="m6",
+        per_joint_motors=METAL_GEAR_PER_JOINT_MOTORS,
+        target_names_expr=MICRODUCK_ACTUATED_JOINT_NAMES,
+
+        kp_fw=200.0,
+
+        # Battery voltage
+        vin_range=(
+            (6.5, 8.2)
+            if enable_bam_dr
+            else (7.4, 7.4)
+        ),
+
+        vin_drop_gain_range=None,
+        vin_min=6.0,
+
+        delay_min_lag=0,
+        delay_max_lag=0,
     )
 
 
@@ -154,13 +176,42 @@ def make_microduck_action_cfg() -> JointPositionActionCfg:
 # 7. Robot entity
 # ============================================================
 
-def get_microduck_robot_cfg() -> EntityCfg:
+def get_microduck_robot_cfg(enable_bam_dr: bool = False) -> EntityCfg:
     return EntityCfg(
         spec_fn=get_ground_pick_spec,
         init_state=deepcopy(HOME_FRAME),
         geoms=(deepcopy(FULL_COLLISION),),
         articulation=EntityArticulationInfoCfg(
-            actuators=(make_bam_actuator_cfg(),),
+            actuators=(
+                make_bam_actuator_cfg(enable_bam_dr=enable_bam_dr),
+                ),
             soft_joint_pos_limit_factor=0.9,
         ),
     )
+
+# Body
+MICRODUCK_ROOT_BODY = "trunk_base"
+MICRODUCK_TRACKING_BODY_NAMES = (
+    "trunk_base",
+
+    # Left leg
+    "yaw2roll",
+    "hip_l",
+    "upper_leg_left",
+    "leg_left",
+    "ankle_left",
+
+    # Neck and head
+    "cable_guide",
+    "neck_pitch",
+    "yaw_bearing_surface",
+    "bottom_head_shell",
+    "jaw",
+
+    # Right leg
+    "yaw2roll_2",
+    "hip_l_2",
+    "upper_leg_right",
+    "leg_right",
+    "ankle_right",
+)

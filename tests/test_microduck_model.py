@@ -112,14 +112,6 @@ def test_microduck_bam_actions_and_physics(device: str, num_envs: int) -> None:
     env.close()
 
 
-@pytest.fixture
-def motion_converter():
-  # Import on demand so converter errors surface in its own tests.
-  from supermimic.scripts import convert_microduck_motion
-
-  return convert_microduck_motion
-
-
 @pytest.mark.parametrize("has_mouth", [False, True])
 def test_microduck_reference_reorders_position_and_velocity(
   motion_converter, has_mouth

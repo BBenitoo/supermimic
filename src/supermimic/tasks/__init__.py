@@ -28,3 +28,19 @@ try:
 except ValueError:
   # Already registered
   pass
+
+try:
+    register_mjlab_task(
+        task_id="SuperMimic-GenCoord-MicroDuck",
+        env_cfg=gencoord_env_cfg(
+            robot_type="microduck",
+            play=False,
+        ),
+        play_env_cfg=gencoord_env_cfg(
+            robot_type="microduck",
+            play=True,
+        ),
+        rl_cfg=load_rl_cfg(BASE_TASK_ID),
+    )
+except ValueError:
+    pass

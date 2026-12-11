@@ -169,13 +169,11 @@ def gencoord_env_cfg(play: bool = False, robot_type: str = "g1") -> ManagerBased
 
   if robot_type == "g1":
     cfg = unitree_g1_flat_tracking_env_cfg(play=play)
-    root_name = "pelvis"
+    cfg.commands["motion"].anchor_body_name = "pelvis"
   elif robot_type == "microduck":
     cfg = microduck_flat_tracking_env_cfg(play=play)
-    root_name = "trunk_base"
   else:
     raise ValueError(f"Unknown robot type: {robot_type}")
-  cfg.commands["motion"].anchor_body_name = (root_name)
 
     # 保留原 SuperMimic 通用的：
     # actor observation
@@ -204,7 +202,10 @@ def gencoord_env_cfg(play: bool = False, robot_type: str = "g1") -> ManagerBased
 
   keep_events = {"foot_friction", "base_com", "encoder_bias"}
   if robot_type == "microduck":
-    keep_events.add("expand_bam_friction_fields")
+    keep_events.update({
+        "expand_bam_friction_fields",
+        "randomize_bam_friction",
+    })
   cfg.events = {
     name: term
     for name, term in cfg.events.items()

@@ -62,7 +62,7 @@ def tracking_reward(
   tgt_pos, tgt_mat, tgt_lin_vel, tgt_ang_vel = _reanchor_targets(
     target_pos, target_quat, target_lin_vel, target_ang_vel, aux_state
   )
-
+  '''
   terms: list[tuple[torch.Tensor, float, float]] = [
     (torch.sum((pred_pos[..., 0, :] - target_pos[..., 0, :]) ** 2, dim=-1), 0.5, 0.3),
     (
@@ -76,6 +76,22 @@ def tracking_reward(
     (torch.sum((pred_pos - tgt_pos) ** 2, dim=-1).mean(-1), 1.0, 0.3),
     ((rotation_error_magnitude(pred_rot_mat, tgt_mat) ** 2).mean(-1), 1.0, 0.4),
     (torch.sum((pred_lin_vel - tgt_lin_vel) ** 2, dim=-1).mean(-1), 1.0, 1.0),
+    (torch.sum((pred_ang_vel - tgt_ang_vel) ** 2, dim=-1).mean(-1), 1.0, 3.14),
+  ]
+  '''
+  terms: list[tuple[torch.Tensor, float, float]] = [
+    (torch.sum((pred_pos[..., 0, :] - target_pos[..., 0, :]) ** 2, dim=-1), 0.5, 0.05),
+    (
+      rotation_error_magnitude(
+        pred_rot_mat[..., 0, :, :], matrix_from_quat(target_quat[..., 0, :])
+      )
+      ** 2,
+      0.5,
+      0.4,
+    ),
+    (torch.sum((pred_pos - tgt_pos) ** 2, dim=-1).mean(-1), 1.0, 0.03),
+    ((rotation_error_magnitude(pred_rot_mat, tgt_mat) ** 2).mean(-1), 1.0, 0.4),
+    (torch.sum((pred_lin_vel - tgt_lin_vel) ** 2, dim=-1).mean(-1), 1.0, 0.3),
     (torch.sum((pred_ang_vel - tgt_ang_vel) ** 2, dim=-1).mean(-1), 1.0, 3.14),
   ]
   reward = sum(w * torch.exp(-err / std**2) for err, w, std in terms)

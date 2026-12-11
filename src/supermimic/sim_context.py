@@ -153,6 +153,87 @@ class EncoderBiasSpec(SimContextSpec):
     return env.scene[self._asset_name].data.encoder_bias
 
 
+def _get_bam_actuator(env):
+
+    from supermimic.robots.microduck.actuator import FrictionDRBamActuator
+
+    actuators = [
+        actuator
+        for actuator in env.scene["robot"].actuators
+        if isinstance(
+            actuator,
+            FrictionDRBamActuator,
+        )
+    ]
+
+    if len(actuators) != 1:
+        raise RuntimeError(
+            "Expected exactly one BAM actuator group."
+        )
+
+    return actuators[0]
+
+class BamVoltageSpec(SimContextSpec):
+
+    name = "bam_voltage"
+    dim = 1
+
+    def __init__(self):
+        self._actuator = None
+
+    def bind(self, env):
+
+        self._actuator = _get_bam_actuator(env)
+
+        voltage_range = (
+            self._actuator.cfg.vin_range
+        )
+
+        if voltage_range is None:
+            raise RuntimeError(
+                "BAM voltage range must be configured."
+            )
+
+        return [voltage_range]
+
+    def read(self, env):
+
+        if self._actuator is None:
+            raise RuntimeError(
+                "BamVoltageSpec is not bound."
+            )
+
+        return self._actuator.vin_tensor
+
+class BamFrictionSpec(SimContextSpec):
+
+    name = "randomize_bam_friction"
+    dim = 1
+
+    def __init__(self):
+        self._actuator = None
+
+    def bind(self, env):
+
+        self._actuator = _get_bam_actuator(env)
+
+        event_cfg = env.cfg.events[self.name]
+
+        scale_range = event_cfg.params[
+            "scale_range"
+        ]
+
+        return [scale_range]
+
+    def read(self, env):
+
+        if self._actuator is None:
+            raise RuntimeError(
+                "BamFrictionSpec is not bound."
+            )
+
+        return self._actuator.friction_scale
+
 class SimContext(nn.Module):
   def __init__(self, specs: list[SimContextSpec], ranges: list[tuple[float, float]]):
     super().__init__()
@@ -180,6 +261,11 @@ class SimContext(nn.Module):
         "Enable at least one DR event (foot_friction, base_com, encoder_bias) "
         "in the task cfg."
       )
+    # BAM-specific context
+    if "expand_bam_friction_fields" in env.cfg.events:
+        specs.append(BamVoltageSpec())
+    if "randomize_bam_friction" in env.cfg.events:
+        specs.append(BamFrictionSpec())
     return cls(specs, [r for s in specs for r in s.bind(env)]).to(env.device)
 
   @property
