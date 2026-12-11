@@ -98,8 +98,8 @@ def test_microduck_tracking_env(device, num_envs):
         context = SimContext.from_env(env)
 
         sim_ctx = context.read(env)
-
-        assert sim_ctx.shape == (num_envs, 19)
+        assert context.output_dim == 21
+        assert sim_ctx.shape == (num_envs, 21)
 
         assert torch.isfinite(sim_ctx).all()
 

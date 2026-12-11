@@ -20,12 +20,19 @@ def _env(
   events: dict | None = None,
   scene: dict | None = None,
   sim_model=None,
+  default_fields: dict[str, torch.Tensor] | None = None,
   num_envs: int = 4,
 ):
+  sim = None
+  if sim_model is not None or default_fields is not None:
+    sim = SimpleNamespace(
+      model=sim_model,
+      get_default_field=(default_fields or {}).__getitem__,
+    )
   return SimpleNamespace(
     cfg=SimpleNamespace(events=events or {}),
     scene=scene or {},
-    sim=SimpleNamespace(model=sim_model) if sim_model is not None else None,
+    sim=sim,
     num_envs=num_envs,
     device="cpu",
   )
@@ -75,7 +82,15 @@ def _friction_env(
   )
 
 
-def _com_env(*, body_names, body_name, ranges, body_ipos=None, body_id_offset: int = 0):
+def _com_env(
+  *,
+  body_names,
+  body_name,
+  ranges,
+  body_ipos=None,
+  default_body_ipos=None,
+  body_id_offset: int = 0,
+):
   event = SimpleNamespace(
     params={
       "ranges": ranges,
@@ -87,10 +102,13 @@ def _com_env(*, body_names, body_name, ranges, body_ipos=None, body_id_offset: i
     indexing=SimpleNamespace(body_ids=torch.arange(len(body_names)) + body_id_offset),
   )
   asset.data = SimpleNamespace()
+  if default_body_ipos is None:
+    default_body_ipos = torch.zeros(body_id_offset + len(body_names), 3)
   return _env(
     events={"base_com": event},
     scene={"robot": asset},
-    sim_model=SimpleNamespace(body_ipos=body_ipos) if body_ipos is not None else None,
+    sim_model=SimpleNamespace(body_ipos=body_ipos),
+    default_fields={"body_ipos": default_body_ipos},
   )
 
 
@@ -179,11 +197,19 @@ class TestFootFrictionSpec:
 
 
 class TestCoMOffsetSpec:
-  def test_bind_returns_per_axis_ranges_and_resolves_body_id(self):
+  def test_bind_shifts_per_axis_ranges_by_nominal_com(self):
     ranges = {0: (-0.025, 0.025), 1: (-0.05, 0.05), 2: (-0.05, 0.05)}
-    env = _com_env(body_names=["pelvis", "torso"], body_name="torso", ranges=ranges)
+    env = _com_env(
+      body_names=["pelvis", "torso"],
+      body_name="torso",
+      ranges=ranges,
+      default_body_ipos=torch.tensor([[0.0, 0.0, 0.0], [0.01, -0.02, 0.03]]),
+    )
     spec = CoMOffsetSpec()
-    assert spec.bind(env) == [ranges[0], ranges[1], ranges[2]]
+    torch.testing.assert_close(
+      torch.tensor(spec.bind(env)),
+      torch.tensor([[-0.015, 0.035], [-0.07, 0.03], [-0.02, 0.08]]),
+    )
     assert spec._body_id == 1
 
   def test_bind_missing_event_raises(self):
@@ -302,17 +328,15 @@ def _full_env(*event_names: str, num_envs: int = 2):
     ),
   }
   events = {name: all_events[name] for name in event_names}
-  return SimpleNamespace(
-    cfg=SimpleNamespace(events=events),
+  return _env(
+    events=events,
     scene={"robot": asset},
-    sim=SimpleNamespace(
-      model=SimpleNamespace(
-        geom_friction=torch.zeros(num_envs, 1, 3),
-        body_ipos=torch.zeros(num_envs, 2, 3),
-      )
+    sim_model=SimpleNamespace(
+      geom_friction=torch.zeros(num_envs, 1, 3),
+      body_ipos=torch.zeros(num_envs, 2, 3),
     ),
+    default_fields={"body_ipos": torch.zeros(2, 3)},
     num_envs=num_envs,
-    device="cpu",
   )
 
 
@@ -338,6 +362,8 @@ class TestGlobalEntityIdResolution:
     assert torch.equal(spec.read(env), torch.tensor([[0.5]]))
 
   def test_com_offset_indexes_global_body(self):
+    default_body_ipos = torch.zeros(4, 3)
+    default_body_ipos[3] = torch.tensor([0.03, -0.04, 0.05])
     body_ipos = torch.tensor(
       [
         [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.01, -0.02, 0.03]],
@@ -349,9 +375,13 @@ class TestGlobalEntityIdResolution:
       body_name="torso",
       ranges={0: (-0.05, 0.05), 1: (-0.05, 0.05), 2: (-0.05, 0.05)},
       body_ipos=body_ipos,
+      default_body_ipos=default_body_ipos,
       body_id_offset=2,
     )
-    spec.bind(env)
+    torch.testing.assert_close(
+      torch.tensor(spec.bind(env)),
+      torch.tensor([[-0.02, 0.08], [-0.09, 0.01], [0.0, 0.1]]),
+    )
     assert spec._body_id == 3
     assert torch.equal(spec.read(env), body_ipos[:, 3, :])
 

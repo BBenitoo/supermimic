@@ -122,7 +122,14 @@ class CoMOffsetSpec(SimContextSpec):
     self._body_id = self._global_entity_id(
       asset, "body", asset.body_names.index(body_name)
     )
-    return [ranges[i] for i in range(self.dim)]
+    nominal_com = env.sim.get_default_field("body_ipos")[self._body_id]
+    return [
+        (
+            float(nominal_com[i]) + ranges[i][0],
+            float(nominal_com[i]) + ranges[i][1],
+        )
+        for i in range(self.dim)
+    ]
 
   def read(self, env: ManagerBasedRlEnv) -> torch.Tensor:
     if self._body_id is None:
@@ -255,17 +262,20 @@ class SimContext(nn.Module):
       EncoderBiasSpec,
     )
     specs = [c() for c in candidates if c.name in env.cfg.events]
+
+    # BAM-specific context
+    if "expand_bam_friction_fields" in env.cfg.events:
+        specs.append(BamVoltageSpec())
+    if "randomize_bam_friction" in env.cfg.events:
+        specs.append(BamFrictionSpec())
+    
     if not specs:
       raise RuntimeError(
         "No sim_ctx specs derived from env.cfg.events. "
         "Enable at least one DR event (foot_friction, base_com, encoder_bias) "
         "in the task cfg."
       )
-    # BAM-specific context
-    if "expand_bam_friction_fields" in env.cfg.events:
-        specs.append(BamVoltageSpec())
-    if "randomize_bam_friction" in env.cfg.events:
-        specs.append(BamFrictionSpec())
+    
     return cls(specs, [r for s in specs for r in s.bind(env)]).to(env.device)
 
   @property

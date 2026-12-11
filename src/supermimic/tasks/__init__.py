@@ -4,8 +4,12 @@ from mjlab.tasks.registry import load_rl_cfg, register_mjlab_task
 
 from .env_cfgs import gencoord_env_cfg, maxcoord_env_cfg
 
+from mjlab.tasks.registry import list_tasks
+
 # We reuse the RL config from the base tracking task
 BASE_TASK_ID = "Mjlab-Tracking-Flat-Unitree-G1"
+
+TASK_ID = "SuperMimic-GenCoord-MicroDuck"
 
 try:
   register_mjlab_task(
@@ -29,9 +33,9 @@ except ValueError:
   # Already registered
   pass
 
-try:
+if TASK_ID not in list_tasks():
     register_mjlab_task(
-        task_id="SuperMimic-GenCoord-MicroDuck",
+        task_id=TASK_ID,
         env_cfg=gencoord_env_cfg(
             robot_type="microduck",
             play=False,
@@ -42,5 +46,3 @@ try:
         ),
         rl_cfg=load_rl_cfg(BASE_TASK_ID),
     )
-except ValueError:
-    pass

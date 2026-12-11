@@ -1,4 +1,3 @@
-from mjlab.envs.mdp.actions import JointPositionActionCfg
 from supermimic.robots.microduck.microduck_constants import (
     get_microduck_robot_cfg,
     make_microduck_action_cfg,
@@ -103,6 +102,15 @@ def microduck_flat_tracking_env_cfg(play: bool = False):
     cfg.rewards["motion_global_root_pos"].params["std"] = 0.05
     cfg.rewards["motion_body_pos"].params["std"] = 0.03
     cfg.rewards["motion_body_lin_vel"].params["std"] = 0.3
+
+    if play:
+        motion_cmd.sampling_mode = "start"
+
+        motion_cmd.pose_range = {}
+        motion_cmd.velocity_range = {}
+        motion_cmd.joint_position_range = (0.0, 0.0)
+
+        cfg.observations["actor"].enable_corruption = False
 
     # 其他 MicroDuck 环境配置
     # 后续逐步补充

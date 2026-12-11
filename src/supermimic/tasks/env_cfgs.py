@@ -163,9 +163,6 @@ def _goal_obs_group() -> ObservationGroupCfg:
 
 def gencoord_env_cfg(play: bool = False, robot_type: str = "g1") -> ManagerBasedRlEnvCfg:
   """Create generalized-coordinate world model environment configuration based on G1 tracking."""
-  #cfg = unitree_g1_flat_tracking_env_cfg(play=play)
-
-  #cfg.commands["motion"].anchor_body_name = "pelvis"
 
   if robot_type == "g1":
     cfg = unitree_g1_flat_tracking_env_cfg(play=play)

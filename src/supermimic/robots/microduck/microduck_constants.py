@@ -185,7 +185,7 @@ def get_microduck_robot_cfg(enable_bam_dr: bool = False) -> EntityCfg:
             actuators=(
                 make_bam_actuator_cfg(enable_bam_dr=enable_bam_dr),
                 ),
-            soft_joint_pos_limit_factor=0.9,
+            soft_joint_pos_limit_factor=1.0,
         ),
     )
 

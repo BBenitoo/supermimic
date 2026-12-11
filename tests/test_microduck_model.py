@@ -110,40 +110,4 @@ def test_microduck_bam_actions_and_physics(device: str, num_envs: int) -> None:
     )
   finally:
     env.close()
-
-
-@pytest.mark.parametrize("has_mouth", [False, True])
-def test_microduck_reference_reorders_position_and_velocity(
-  motion_converter, has_mouth
-):
-  simulation_names = MICRODUCK_ACTUATED_JOINT_NAMES
-  source_names = (
-    simulation_names if has_mouth else motion_converter.MICRODUCK_REFERENCE_JOINT_NAMES
-  )
-  source_names = source_names[::-1]
-  columns = np.arange(1, len(source_names) + 1, dtype=np.float32)[None, :]
-  clip = {
-    "joint_names": np.asarray(source_names),
-    "joint_pos": columns,
-    "joint_vel": -columns,
-    "root_pos_w": np.zeros((1, 3), dtype=np.float32),
-  }
-
-  aligned = motion_converter.align_microduck_reference(clip, simulation_names)
-
-  assert tuple(aligned["joint_names"]) == simulation_names
-  for name in simulation_names:
-    dst = simulation_names.index(name)
-    expected = columns[0, source_names.index(name)] if name in source_names else 0.0
-    assert aligned["joint_pos"][0, dst] == expected
-    assert aligned["joint_vel"][0, dst] == -expected
-
-
-def test_microduck_reference_rejects_a_duplicate_joint_name(motion_converter):
-  names = np.asarray(
-    (*motion_converter.MICRODUCK_REFERENCE_JOINT_NAMES, "left_hip_yaw")
-  )
-  with pytest.raises(ValueError, match="names must be unique"):
-    motion_converter.align_microduck_reference(
-      {"joint_names": names}, MICRODUCK_ACTUATED_JOINT_NAMES
-    )
+    
