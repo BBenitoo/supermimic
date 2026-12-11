@@ -35,6 +35,21 @@ CUDA_VISIBLE_DEVICES=<GPU_ID> uv run src/supermimic/scripts/train.py \
   <TASK_ID> --runner.run_name <description>
 ```
 
+Resume training by repeating the original training command with
+`--runner.resume-from latest`. You can also pass the previous run directory or
+its `training_checkpoint.pt` file. Keep the task, motion data, environment count,
+and training settings the same. `--runner.max-iterations` sets the total target,
+including iterations already completed.
+
+The latest full checkpoint for each run is written atomically to
+`logs/<TASK_ID>/<run>/training_checkpoint.pt` at the configured save interval
+and at the end of training. `SIGINT` and `SIGTERM` finish the current iteration
+and save before exit. The file includes the world model, policy, optimizer state,
+replay buffer, and training progress. Keep the run directory on persistent storage
+for restarts on another machine. Each restart opens a new W&B run and starts fresh
+simulator episodes. Replay samples stay within the original rollout boundaries.
+Older W&B model artifacts still support playback and world-model warm starts.
+
 Play back a trained model:
 
 ```bash

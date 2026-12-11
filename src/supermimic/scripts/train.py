@@ -93,7 +93,9 @@ def main() -> None:
     device=device,
   )
 
-  runner.run()
+  interrupted = runner.run()
+  if interrupted is not None:
+    raise SystemExit(128 + interrupted)
 
 
 if __name__ == "__main__":

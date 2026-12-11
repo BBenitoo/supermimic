@@ -13,6 +13,10 @@ class FieldSpec:
     return (num_envs, buffer_size, self.dim) if self.dim else (num_envs, buffer_size)
 
 
+class NoValidReplaySequence(RuntimeError):
+  """Replay has data but no contiguous window of the requested length."""
+
+
 class ReplayBuffer:
   """Per-env circular buffer over a TensorDict, with env-stratified window sampling."""
 
@@ -30,6 +34,7 @@ class ReplayBuffer:
     self.num_envs = num_envs
     self.device = device
     self._step = 0
+    self._rollout_ends = torch.zeros(buffer_size, dtype=torch.bool, device=device)
     self._storage = TensorDict(
       {
         name: torch.zeros(
@@ -48,8 +53,58 @@ class ReplayBuffer:
     if set(td.keys()) != set(self._storage.keys()):
       raise ValueError("schema mismatch")
     self._storage[:, self._step] = td
+    self._rollout_ends[self._step] = False
     self._step = (self._step + 1) % self.buffer_size
     self.num_transitions = min(self.buffer_size, self.num_transitions + 1)
+
+  def end_rollouts(self) -> None:
+    """Prevent replay windows from crossing a reset of the whole simulator."""
+    if self.num_transitions:
+      self._rollout_ends[(self._step - 1) % self.buffer_size] = True
+
+  def state_dict(self) -> dict:
+    n = self.num_transitions
+    storage = dict(self._storage.items())
+    if n < self.buffer_size:
+      # Saving a view would serialize its entire backing storage, including empty
+      # slots. Compact on the host to avoid duplicating the replay allocation on GPU.
+      storage = {
+        name: field[:, :n].to("cpu", copy=True, memory_format=torch.contiguous_format)
+        for name, field in storage.items()
+      }
+    return {
+      "storage": storage,
+      "step": self._step,
+      "num_transitions": n,
+      "rollout_ends": self._rollout_ends,
+    }
+
+  def load_state_dict(self, state: dict) -> None:
+    n, step = state["num_transitions"], state["step"]
+    ends = state["rollout_ends"]
+    stored = state["storage"]
+    target = self._storage[:, :n]
+    if (
+      not 0 <= n <= self.buffer_size
+      or not 0 <= step < self.buffer_size
+      or (n < self.buffer_size and step != n)
+      or ends.shape != self._rollout_ends.shape
+      or ends.dtype != torch.bool
+      or stored.keys() != set(target.keys())
+      or any(
+        stored[name].shape != field.shape or stored[name].dtype != field.dtype
+        for name, field in target.items()
+      )
+    ):
+      raise ValueError("Checkpoint replay buffer does not match the current buffer")
+    for name, field in target.items():
+      field.copy_(stored[name])
+    self._rollout_ends.copy_(ends)
+    self._step, self.num_transitions = step, n
+
+  def _ends(self) -> torch.Tensor:
+    ended = self._storage["terminated"] | self._storage["truncated"]
+    return ended.logical_or_(self._rollout_ends)
 
   def sample_causal(
     self, sequence_length: int, batch_size: int
@@ -79,9 +134,7 @@ class ReplayBuffer:
     ages = current_age[:, None] + (
       torch.arange(L, device=dev) - (L - 1)
     )  # (B, L), newest last
-    ended = (self._storage["terminated"] | self._storage["truncated"])[
-      env_idx[:, None], (base + ages.clamp(min=0)) % T
-    ]
+    ended = self._ends()[env_idx[:, None], (base + ages.clamp(min=0)) % T]
     # Reachable = contiguous in-episode suffix ending at the (always-valid) newest
     # frame; a stored done at an earlier slot ends the prior episode there.
     valid = (ages >= 0) & ~ended.bool()
@@ -102,9 +155,7 @@ class ReplayBuffer:
     # In age-space windows are linear, so wrap and warm-up collapse into one predicate.
     base = self._step if n == T else 0
     ages = torch.arange(T, device=dev)
-    ended = (self._storage["terminated"] | self._storage["truncated"])[
-      :, (base + ages) % T
-    ].long()
+    ended = self._ends()[:, (base + ages) % T].long()
     # Interior [a, a+L-2] is done-free iff c[a+L-1] == c[a] (c is cumsum with leading 0).
     c = torch.cat(
       [ended.new_zeros(E, 1), ended.cumsum(1), ended.new_zeros(E, L - 1)], dim=1
@@ -113,7 +164,7 @@ class ReplayBuffer:
     csum = valid.cumsum(dim=1, dtype=torch.long)
     total = csum[:, -1]
     if not (total > 0).any():
-      raise RuntimeError(f"no valid sequences L={L} n={n}")
+      raise NoValidReplaySequence(f"no valid sequences L={L} n={n}")
     env_idx = torch.multinomial((total > 0).float(), B, replacement=True)
     u = (torch.rand(B, device=dev) * total[env_idx].float()).long()
     age_start = torch.searchsorted(csum[env_idx], u[:, None], right=True).squeeze(-1)

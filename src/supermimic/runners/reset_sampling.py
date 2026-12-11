@@ -63,6 +63,17 @@ class ReturnSampler:
     self._timed_out = torch.zeros(shape, dtype=torch.bool, device=device)
     self._step = 0
 
+  def state_dict(self) -> dict[str, torch.Tensor]:
+    return {"value": self.value, "count": self.count, "effort": self.effort}
+
+  def load_state_dict(self, state: dict[str, torch.Tensor]) -> None:
+    # Restore the learned distribution. The new simulator starts fresh episodes,
+    # so discard any unfinished return window from the old simulator.
+    self.value.copy_(state["value"])
+    self.count.copy_(state["count"])
+    self.effort.copy_(state["effort"])
+    self._step = 0
+
   def _bins(self, frames: torch.Tensor) -> torch.Tensor:
     """Frame -> bin, as the motion command bins its adaptive-sampling failures."""
     return frames * self.bin_count // self.frame_count

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+import signal
 import time
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -10,6 +13,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 import torch
 import tyro
 import wandb
+from mjlab.tasks.tracking.mdp.commands import resolve_motion_file
 from tensordict import TensorDict
 
 from supermimic.envs.world_model_env import WorldModelEnv, sample_start
@@ -21,10 +25,20 @@ from supermimic.learners.policy_learner import (
 )
 from supermimic.learners.wm_learner import WorldModelLearner, WorldModelLearnerCfg
 from supermimic.models import Dynamics, MultiEncoderAE, build_mlp
-from supermimic.replay_buffer import FieldSpec, ReplayBuffer
+from supermimic.replay_buffer import FieldSpec, NoValidReplaySequence, ReplayBuffer
 from supermimic.representations import StateRepresentation, create_representation
 from supermimic.runners.exporter import export_actor_as_onnx
 from supermimic.runners.reset_sampling import ReturnSampler, ReturnSamplerCfg
+from supermimic.runners.training_checkpoint import (
+  CHECKPOINT_NAME,
+  CHECKPOINT_VERSION,
+  defer_interrupts,
+  load_training_checkpoint,
+  resolve_training_checkpoint,
+  restore_rng_state,
+  rng_state,
+  save_training_checkpoint,
+)
 from supermimic.sim_context import SimContext
 from supermimic.tasks.task_spec import (
   TasksCfg,
@@ -84,6 +98,8 @@ class SuperMimicRunnerCfg:
   train.py resolves this into the motion command's cfg before the env is built
   ('return' drives mjlab's 'external' mode)."""
   return_sampler: ReturnSamplerCfg = field(default_factory=ReturnSamplerCfg)
+  resume_from: str | None = None
+  """Full local checkpoint file, its run directory, or 'latest' for this task."""
 
 
 @dataclass
@@ -205,7 +221,7 @@ def load_wandb_checkpoint(wandb_run_path: str, wm: WorldModel, device: str) -> N
 class Ratio:
   def __init__(self, ratio: float) -> None:
     self._ratio = ratio
-    self._prev: int | None = None
+    self.previous_step: float | None = None
 
   def __call__(self, step: int) -> int:
     step = int(step)
@@ -213,11 +229,11 @@ class Ratio:
       return 0
     if self._ratio < 0:
       return 1
-    if self._prev is None:
-      self._prev = step
+    if self.previous_step is None:
+      self.previous_step = step
       return 1
-    repeats = int((step - self._prev) * self._ratio)
-    self._prev += repeats / self._ratio
+    repeats = int((step - self.previous_step) * self._ratio)
+    self.previous_step += repeats / self._ratio
     return repeats
 
 
@@ -263,7 +279,7 @@ class SuperMimicRunner:
     self._num_goals = wm.num_goals
     self._num_actions = wm.num_actions
 
-    if self.cfg.wandb_run_path is not None:
+    if self.cfg.wandb_run_path is not None and self.cfg.resume_from is None:
       load_wandb_checkpoint(self.cfg.wandb_run_path, wm, self.device)
 
     self.action_manager = self.env.unwrapped.action_manager
@@ -386,9 +402,9 @@ class SuperMimicRunner:
 
   def _create_log_dir(self) -> Path:
     """Create and return a timestamped log directory."""
-    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
     log_dir = Path("logs", self.task_id, timestamp)
-    log_dir.mkdir(parents=True, exist_ok=True)
+    log_dir.mkdir(parents=True)
     print(f"[INFO] Logging to {log_dir}")
     return log_dir
 
@@ -571,14 +587,166 @@ class SuperMimicRunner:
     for actor_td in actor_inputs:
       self.policy_learner.actor.update_normalization(actor_td)
 
-  def run(self) -> None:
+  def _checkpoint_config(self) -> dict:
+    cfg = asdict(self.cfg)
+    for name in (
+      "resume_from",
+      "wandb_run_path",
+      "wandb_project",
+      "run_name",
+      "headless",
+      "log_interval",
+      "save_interval",
+      "max_iterations",
+    ):
+      del cfg[name]
+    motion_digests = []
+    for path in resolve_motion_file(self.motion_cmd.cfg.motion_file):
+      with open(path, "rb") as clip:
+        motion_digests.append(hashlib.file_digest(clip, "sha256").hexdigest())
+    return {
+      "task": self.task_id,
+      "num_envs": self.env.num_envs,
+      "step_dt": self.env.unwrapped.step_dt,
+      "max_episode_length": self.env.max_episode_length,
+      "motion_digests": motion_digests,
+      "runner": cfg,
+    }
+
+  def _optimizers(self) -> dict[str, list[torch.optim.Optimizer]]:
+    optimizers = {
+      "world_model": self.world_model_learner.optimizers,
+      "actor": self.policy_learner.actor_optimizers,
+    }
+    if isinstance(self.policy_learner, ActorCriticPolicyLearner):
+      optimizers["critic"] = self.policy_learner.critic_optimizers
+    return optimizers
+
+  def _save_training_state(self, path: Path, config: dict, progress: dict) -> None:
+    critic = getattr(self.policy_learner, "critic", None)
+    save_training_checkpoint(
+      path,
+      {
+        "version": CHECKPOINT_VERSION,
+        "config": config,
+        "progress": progress,
+        "world_model": self._wm.bundle(),
+        "actor": self.policy_learner.actor.state_dict(),
+        "critic": critic.state_dict() if critic is not None else None,
+        "optimizers": {
+          key: [optimizer.state_dict() for optimizer in group]
+          for key, group in self._optimizers().items()
+        },
+        "replay_buffer": self.replay_buffer.state_dict(),
+        "sampler": self._sampler.state_dict() if self._sampler is not None else None,
+        "sampling_probs": self.motion_cmd._external_probs,
+        "bin_failed_count": self.motion_cmd.bin_failed_count,
+        "rng": rng_state(self.device),
+      },
+    )
+    print(
+      f"[INFO] Saved training checkpoint for step {progress['next_step']} to {path}"
+    )
+
+  def _restore_training_state(self, path: Path, config: dict) -> tuple[dict, dict]:
+    state = load_training_checkpoint(path)
+    saved_config = state["config"]
+    mismatches = [key for key in config if config[key] != saved_config[key]]
+    if mismatches:
+      raise ValueError(
+        f"Checkpoint does not match the training setup: {', '.join(mismatches)}"
+      )
+
+    self._wm.load_bundle(state["world_model"])
+    self.policy_learner.actor.load_state_dict(state["actor"])
+    if isinstance(self.policy_learner, ActorCriticPolicyLearner):
+      self.policy_learner.critic.load_state_dict(state["critic"])
+    for key, group in self._optimizers().items():
+      for optimizer, saved in zip(group, state["optimizers"][key], strict=True):
+        for current, params in zip(
+          optimizer.param_groups, saved["param_groups"], strict=True
+        ):
+          # Optimizer.load_state_dict casts parameter state but leaves group
+          # metadata on CPU. Capturable Adam's learning rate must be on-device.
+          if torch.is_tensor(current["lr"]):
+            params["lr"] = params["lr"].to(current["lr"].device)
+        optimizer.load_state_dict(saved)
+    self.replay_buffer.load_state_dict(state["replay_buffer"])
+    self.replay_buffer.end_rollouts()
+    if self._sampler is not None:
+      self._sampler.load_state_dict(state["sampler"])
+      self.motion_cmd._external_probs.copy_(state["sampling_probs"])
+    self.motion_cmd.bin_failed_count.copy_(state["bin_failed_count"])
+
+    progress = state["progress"]
+    env = self.env.unwrapped
+    env.common_step_counter = progress["env_steps"]
+    env._sim_step_counter = progress["sim_steps"]
+    self.logger.tot_timesteps = progress["total_timesteps"]
+    self.logger.tot_time = progress["total_time"]
+    self.logger.rewbuffer.extend(progress["recent_rewards"])
+    self.logger.lenbuffer.extend(progress["recent_episode_lengths"])
+    return progress, state["rng"]
+
+  def _export_checkpoint(self, log_dir: Path) -> list[str]:
+    assert wandb.run is not None  # _init_wandb ran before the loop
+    world_model_path = str(log_dir / "world_model.pt")
+    actor_path = str(log_dir / "actor.pt")
+    torch.save(self._wm.bundle(), world_model_path)
+    torch.save(self.policy_learner.actor.state_dict(), actor_path)
+    files = [world_model_path, actor_path]
+    critic = getattr(self.policy_learner, "critic", None)
+    if critic is not None:
+      critic_path = str(log_dir / "critic.pt")
+      torch.save(critic.state_dict(), critic_path)
+      files.append(critic_path)
+    # Skip ONNX export on huge datasets.
+    if (
+      self._representation.actor_obs_mode == "proprio"
+      and self.motion.time_step_total <= 15_000
+    ):
+      files += export_actor_as_onnx(
+        actor=self.policy_learner.actor,
+        env=self.env.unwrapped,
+        path=str(log_dir),
+        run_name=wandb.run.name,
+        term_widths=self._representation.proprio_term_widths(self._num_actions),
+      )
+    return files
+
+  def run(self) -> signal.Signals | None:
+    with defer_interrupts() as interrupted:
+      try:
+        self._run_training(interrupted)
+      finally:
+        self._cleanup()
+      return interrupted()
+
+  def _run_training(self, interrupted: Callable[[], signal.Signals | None]) -> None:
+    config = self._checkpoint_config()
+    progress, saved_rng = {}, None
+    if self.cfg.resume_from is not None:
+      path = resolve_training_checkpoint(
+        self.cfg.resume_from, Path("logs", self.task_id)
+      )
+      progress, saved_rng = self._restore_training_state(path, config)
+      print(f"[INFO] Resuming at step {progress['next_step']} from {path}")
+
+    next_step = progress.get("next_step", 0)
+    if progress and next_step >= self.cfg.max_iterations:
+      print(
+        f"[INFO] Training already reached the target of {self.cfg.max_iterations} iterations"
+      )
+      return
+
     log_dir = self._create_log_dir()
     self._init_wandb(log_dir)
-
+    if saved_rng is not None:
+      restore_rng_state(saved_rng, self.device)
     self.env.reset()
     self._seed_sim_history()
 
-    print(f"[INFO] Starting training loop for {self.cfg.max_iterations} iterations...")
+    print(f"[INFO] Training steps {next_step} to {self.cfg.max_iterations - 1}")
 
     should_train = Ratio(
       self.env.num_envs
@@ -587,94 +755,109 @@ class SuperMimicRunner:
       / self.cfg.wm.horizon
       * self.cfg.replay_ratio
     )
+    should_train.previous_step = progress.get("ratio_previous_step")
 
     num_collected_steps = 0
     start_time = time.time()
     wm_learn_time = 0.0
     policy_learn_time = 0.0
     loss_dict: dict[str, torch.Tensor] = {}
-    log_count = 0
-    uploader = ThreadPoolExecutor(max_workers=1)
+    log_count = progress.get("log_count", 0)
+    checkpoint_path = log_dir / CHECKPOINT_NAME
     upload: Future | None = None
+    last_saved_step: int | None = None
 
-    for step in range(self.cfg.max_iterations):
-      num_collected_steps += self.step()
+    def save() -> None:
+      self._save_training_state(
+        checkpoint_path,
+        config,
+        {
+          "next_step": next_step,
+          "ratio_previous_step": should_train.previous_step,
+          "log_count": log_count,
+          "env_steps": self.env.unwrapped.common_step_counter,
+          "sim_steps": self.env.unwrapped._sim_step_counter,
+          "total_timesteps": self.logger.tot_timesteps + num_collected_steps,
+          "total_time": self.logger.tot_time + time.time() - start_time,
+          "recent_rewards": list(self.logger.rewbuffer),
+          "recent_episode_lengths": list(self.logger.lenbuffer),
+        },
+      )
 
-      for _ in range(should_train(step)):
-        if self.replay_buffer.num_transitions < self.cfg.wm.horizon:
-          continue
+    with ThreadPoolExecutor(max_workers=1) as uploader:
+      for step in range(next_step, self.cfg.max_iterations):
+        if interrupted() is not None:
+          break
+        num_collected_steps += self.step()
 
-        data = (
-          self.replay_buffer.sample(self.cfg.wm.horizon, self.cfg.wm.batch_size)
-          for _ in range(self.cfg.wm.num_batches)
-        )
-        starts = (
-          sample_start(
-            self.replay_buffer, self.cfg.history_length, self.cfg.policy.batch_size
+        for _ in range(should_train(step)):
+          if self.replay_buffer.num_transitions < self.cfg.wm.horizon:
+            break
+
+          data = (
+            self.replay_buffer.sample(self.cfg.wm.horizon, self.cfg.wm.batch_size)
+            for _ in range(self.cfg.wm.num_batches)
           )
-          for _ in range(self.cfg.policy.num_batches)
-        )
-
-        start_wm_time = time.time()
-        wm_logs = self.world_model_learner.update(data)
-        wm_learn_time += time.time() - start_wm_time
-
-        start_policy_time = time.time()
-        policy_logs = self.policy_learner.update(starts)
-        policy_learn_time += time.time() - start_policy_time
-
-        loss_dict.update(wm_logs)
-        loss_dict.update(policy_logs)
-
-      if step % self.cfg.log_interval == 0:
-        elapsed_time = time.time() - start_time
-        total_train_time = wm_learn_time + policy_learn_time
-        collect_time = elapsed_time - total_train_time
-
-        self.logger.log(
-          it=log_count,
-          total_it=self.cfg.max_iterations // self.cfg.log_interval,
-          collect_time=collect_time,
-          wm_learn_time=wm_learn_time,
-          policy_learn_time=policy_learn_time,
-          loss_dict=loss_dict,
-          num_collected_steps=num_collected_steps,
-        )
-
-        log_count += 1
-        start_time = time.time()
-        wm_learn_time = 0
-        policy_learn_time = 0
-        num_collected_steps = 0
-
-      if step % self.cfg.save_interval == 0:
-        assert wandb.run is not None  # _init_wandb ran before the loop
-        # The previous version must be logged before its files are overwritten.
-        if upload is not None:
-          upload.result()
-        world_model_path = str(log_dir / "world_model.pt")
-        actor_path = str(log_dir / "actor.pt")
-        torch.save(self._wm.bundle(), world_model_path)
-        torch.save(self.policy_learner.actor.state_dict(), actor_path)
-        checkpoint_files = [world_model_path, actor_path]
-        critic = getattr(self.policy_learner, "critic", None)
-        if critic is not None:
-          critic_path = str(log_dir / "critic.pt")
-          torch.save(critic.state_dict(), critic_path)
-          checkpoint_files.append(critic_path)
-        # Skip ONNX export on huge datasets.
-        if (
-          self._representation.actor_obs_mode == "proprio"
-          and self.motion.time_step_total <= 15_000
-        ):
-          checkpoint_files += export_actor_as_onnx(
-            actor=self.policy_learner.actor,
-            env=self.env.unwrapped,
-            path=str(log_dir),
-            run_name=wandb.run.name,
-            term_widths=self._representation.proprio_term_widths(self._num_actions),
+          starts = (
+            sample_start(
+              self.replay_buffer, self.cfg.history_length, self.cfg.policy.batch_size
+            )
+            for _ in range(self.cfg.policy.num_batches)
           )
-        upload = uploader.submit(log_model_artifact, checkpoint_files)
 
-    uploader.shutdown()
-    self._cleanup()
+          start_wm_time = time.time()
+          try:
+            wm_logs = self.world_model_learner.update(data)
+          except NoValidReplaySequence:
+            # Replay can hold only short segments after frequent resets.
+            break
+          wm_learn_time += time.time() - start_wm_time
+
+          start_policy_time = time.time()
+          policy_logs = self.policy_learner.update(starts)
+          policy_learn_time += time.time() - start_policy_time
+
+          loss_dict.update(wm_logs)
+          loss_dict.update(policy_logs)
+
+        next_step = step + 1
+        if step % self.cfg.log_interval == 0:
+          elapsed_time = time.time() - start_time
+          total_train_time = wm_learn_time + policy_learn_time
+          collect_time = elapsed_time - total_train_time
+
+          self.logger.log(
+            it=log_count,
+            total_it=self.cfg.max_iterations // self.cfg.log_interval,
+            collect_time=collect_time,
+            wm_learn_time=wm_learn_time,
+            policy_learn_time=policy_learn_time,
+            loss_dict=loss_dict,
+            num_collected_steps=num_collected_steps,
+          )
+
+          log_count += 1
+          start_time = time.time()
+          wm_learn_time = 0
+          policy_learn_time = 0
+          num_collected_steps = 0
+
+        if interrupted() is not None:
+          break
+        if step % self.cfg.save_interval == 0:
+          save()
+          last_saved_step = next_step
+          # The previous export must be logged before its files are overwritten.
+          if upload is not None:
+            upload.result()
+          if interrupted() is None:
+            upload = uploader.submit(
+              log_model_artifact, self._export_checkpoint(log_dir)
+            )
+
+      # Save the last completed iteration even when it is off the regular cadence.
+      stop_signal = interrupted()
+      if stop_signal is not None:
+        print(f"[INFO] Received {stop_signal.name}; stopping after {next_step} steps")
+      if last_saved_step != next_step:
+        save()

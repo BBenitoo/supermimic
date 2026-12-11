@@ -56,6 +56,30 @@ def test_insert_wrap_overwrites():
   assert (stamps >= 10).all() and (stamps <= 19).all()
 
 
+@pytest.mark.parametrize("old_steps", [3, 11])
+def test_resume_preserves_replay_and_excludes_windows_across_reset(old_steps):
+  original = ReplayBuffer(_schema(), buffer_size=7, num_envs=2)
+  for i in range(old_steps):
+    original.insert(_step_td(2, float(i)))
+
+  resumed = ReplayBuffer(_schema(), buffer_size=7, num_envs=2)
+  resumed.load_state_dict(original.state_dict())
+  torch.manual_seed(0)
+  expected = original.sample(3, 128)
+  torch.manual_seed(0)
+  assert (resumed.sample(3, 128) == expected).all()
+
+  resumed.end_rollouts()
+  for i in range(100, 103):
+    resumed.insert(_step_td(2, float(i)))
+  batch = resumed.sample(3, 128)
+  assert (batch["state"][..., 0].diff() == 1).all()
+  assert not batch["truncated"].any()
+  history, _ = resumed.sample_causal(3, 128)
+  is_new = history["state"][..., 0] >= 100
+  assert (is_new == is_new[:, -1:]).all()
+
+
 def test_window_content_consecutive():
   torch.manual_seed(0)
   buf = ReplayBuffer(_schema(), buffer_size=20, num_envs=4)
