@@ -69,6 +69,7 @@ def log_model_artifact(
   Named ``model-{run.id}``: artifact names are project-level keys and run names
   may repeat. Keeps the newest ``keep_last`` versions, every
   ``milestone_every``-th version, and any aliased version; deletes the rest.
+  Offline runs record the artifact locally and skip remote version pruning.
   """
   assert wandb.run is not None, "log_model_artifact needs an active wandb run"
   try:
@@ -76,6 +77,9 @@ def log_model_artifact(
     for path in files:
       artifact.add_file(path)
     wandb.run.log_artifact(artifact)
+    if wandb.run.offline:
+      return
+
     collection = f"{wandb.run.entity}/{wandb.run.project}/model-{wandb.run.id}"
     versions = sorted(wandb.Api().artifacts("model", collection), key=_version_index)
     for stale in versions[:-keep_last]:
